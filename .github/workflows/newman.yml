@@ -30,15 +30,17 @@ jobs:
         with:
           node-version: 20
 
-      - name: Install Newman 6
-        run: npm install --global newman@6
+      - name: Install Newman 6 and htmlextra reporter
+        run: npm install --global newman@6 newman-reporter-htmlextra@1
 
       - name: Run collection
         run: |
           newman --version
           newman run collections/petstore-collection.json \
-            --reporters cli,json \
-            --reporter-json-export results/newman-report.json
+            --reporters cli,json,htmlextra \
+            --reporter-json-export results/newman-report.json \
+            --reporter-htmlextra-export reports/report.html \
+            --reporter-htmlextra-title "Petstore API regression"
 
       - name: Upload JSON report
         if: always()
@@ -46,5 +48,14 @@ jobs:
         with:
           name: newman-report
           path: results/newman-report.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload HTML report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: newman-html-report
+          path: reports/report.html
           if-no-files-found: warn
           retention-days: 14

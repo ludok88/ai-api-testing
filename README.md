@@ -73,3 +73,32 @@ newman run collections/petstore-collection.json --env-var "baseUrl=https://petst
 
 Змінні колекції, які можна перевизначити через `--env-var`: `baseUrl`, `maxRetries`,
 `retryDelayMs`, `maxResponseTimeMs`.
+
+### GitHub Actions
+
+Workflow [`.github/workflows/newman.yml`](.github/workflows/newman.yml) — **API regression (Newman)**:
+
+- запускається на push у `main`, якщо змінилися `collections/**` або сам workflow,
+  і вручну: **Actions → API regression (Newman) → Run workflow**;
+- Node 20, `newman@6`, `newman-reporter-htmlextra@1`, репортери `cli`, `json`, `htmlextra`.
+
+## Звіти
+
+Кожен запуск зберігає два артефакти (14 днів), навіть якщо assertions впали:
+
+| Артефакт | Файл | Для чого |
+|----------|------|----------|
+| `newman-html-report` | `report.html` | HTML-звіт htmlextra: підсумок, кожен запит, assertions, тіла запитів і відповідей |
+| `newman-report` | `newman-report.json` | сирий JSON-звіт Newman для машинної обробки |
+
+Як відкрити HTML-звіт:
+
+1. **Actions** → потрібний запуск **API regression (Newman)**.
+2. Унизу сторінки, розділ **Artifacts** → **newman-html-report** (завантажиться zip).
+3. Розпакувати й відкрити `report.html` у браузері.
+
+Швидкий підсумок (скільки assertions пройшло/впало) видно і без завантаження:
+job **Run Petstore collection** → крок **Run collection**, таблиця в кінці логу.
+
+Звіт навмисно не публікується на GitHub Pages: репозиторій приватний, а на безкоштовному
+плані Pages доступні лише для публічних репозиторіїв.
