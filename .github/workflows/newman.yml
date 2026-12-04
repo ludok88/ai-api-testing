@@ -6,7 +6,15 @@ on:
     paths:
       - "collections/**"
       - ".github/workflows/newman.yml"
+  schedule:
+    # Every Monday at 07:00 UTC. Runs only if the Jira gate finds tickets.
+    - cron: "0 7 * * 1"
   workflow_dispatch:
+    inputs:
+      jira_gate:
+        description: "Run the Jira gate first (same logic as the weekly schedule)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,10 +24,121 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  jira-gate:
+    name: Jira gate
+    # Only the weekly schedule and a manual run with jira_gate=true ask Jira.
+    # push and a plain manual run skip this job and go straight to Newman.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.jira_gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tickets: ${{ steps.search.outputs.tickets }}
+    env:
+      JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL }}
+      JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      JIRA_JQL: ${{ vars.JIRA_GATE_JQL || 'labels = "api-testing" AND status = "Ready for QA" ORDER BY key ASC' }}
+
+    steps:
+      - name: Check Jira configuration
+        run: |
+          missing=()
+          [ -n "$JIRA_BASE_URL" ]  || missing+=("repository variable JIRA_BASE_URL")
+          [ -n "$JIRA_EMAIL" ]     || missing+=("secret JIRA_EMAIL")
+          [ -n "$JIRA_API_TOKEN" ] || missing+=("secret JIRA_API_TOKEN")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            {
+              echo "### ❌ Jira gate: configuration missing"
+              for m in "${missing[@]}"; do echo "- $m is not set"; done
+              echo
+              echo "The gate cannot decide whether to run the regression, so the run fails instead of being skipped."
+            } >> "$GITHUB_STEP_SUMMARY"
+            for m in "${missing[@]}"; do echo "::error title=Jira gate::$m is not set"; done
+            exit 1
+          fi
+
+      - name: Verify Jira authentication (/rest/api/3/myself)
+        run: |
+          base="${JIRA_BASE_URL%/}"
+          if ! code=$(curl -sS -o myself.json -w '%{http_code}' \
+                -u "$JIRA_EMAIL:$JIRA_API_TOKEN" -H 'Accept: application/json' \
+                "$base/rest/api/3/myself"); then
+            echo "::error title=Jira gate::Could not reach $base"
+            exit 1
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error title=Jira gate::Authentication failed: /rest/api/3/myself returned HTTP $code. Check JIRA_EMAIL / JIRA_API_TOKEN."
+            exit 1
+          fi
+          # Jira can answer anonymously (200, no user / 0 issues). Require a real, active Atlassian account.
+          if ! jq -e '(.accountId | type == "string" and length > 0) and .accountType == "atlassian" and .active == true' myself.json > /dev/null; then
+            echo "::error title=Jira gate::/rest/api/3/myself did not return an active Atlassian user account: not a real login (anonymous or wrong credentials)."
+            exit 1
+          fi
+          # If Jira exposes the account email, it must be the one in JIRA_EMAIL.
+          api_email=$(jq -r '.emailAddress // empty' myself.json | tr '[:upper:]' '[:lower:]')
+          want_email=$(printf '%s' "$JIRA_EMAIL" | tr '[:upper:]' '[:lower:]')
+          if [ -n "$api_email" ] && [ "$api_email" != "$want_email" ]; then
+            echo "::error title=Jira gate::Authenticated account does not match JIRA_EMAIL."
+            exit 1
+          fi
+          echo "Authenticated to Jira as an active Atlassian account."
+          rm -f myself.json
+
+      - name: Search Ready for QA tickets (/rest/api/3/search/jql)
+        id: search
+        run: |
+          base="${JIRA_BASE_URL%/}"
+          body=$(jq -n --arg jql "$JIRA_JQL" '{jql: $jql, fields: ["summary", "status", "labels"], maxResults: 100}')
+          if ! code=$(curl -sS -o search.json -w '%{http_code}' \
+                -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+                -H 'Accept: application/json' -H 'Content-Type: application/json' \
+                -X POST --data "$body" "$base/rest/api/3/search/jql"); then
+            echo "::error title=Jira gate::Could not reach $base"
+            exit 1
+          fi
+          if [ "$code" != "200" ]; then
+            msg=$(jq -r '[.errorMessages[]?, (.errors // {} | to_entries[] | "\(.key): \(.value)")] | join("; ")' search.json 2>/dev/null)
+            echo "::error title=Jira gate::JQL search returned HTTP $code. $msg"
+            exit 1
+          fi
+
+          count=$(jq '.issues | length' search.json)
+          if [ "$(jq -r '.isLast // true' search.json)" != "true" ]; then
+            echo "::warning title=Jira gate::More than 100 matching tickets; only the first 100 are listed."
+          fi
+          echo "tickets=$count" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Jira gate"
+            echo
+            echo "JQL: \`$JIRA_JQL\`"
+            echo
+            if [ "$count" -gt 0 ]; then
+              echo "✅ Found **$count** ticket(s) → the regression runs."
+              echo
+              echo "| Ticket | Summary | Status |"
+              echo "|---|---|---|"
+              jq -r --arg base "$base" '.issues[]
+                | "| [\(.key)](\($base)/browse/\(.key)) | \(.fields.summary | gsub("\\|"; "\\|")) | \(.fields.status.name) |"' search.json
+            else
+              echo "⏭️ No matching tickets → the regression is skipped."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Matching tickets: $count"
+
   newman:
     name: Run Petstore collection
+    needs: jira-gate
+    # Runs when the gate was not used (push / plain manual run) or found at least one ticket.
+    if: >-
+      !cancelled() &&
+      (needs.jira-gate.result == 'skipped' ||
+       (needs.jira-gate.result == 'success' && needs.jira-gate.outputs.tickets != '0'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      report: ${{ steps.report.outputs.exists }}
 
     steps:
       - name: Check out repository
@@ -42,6 +161,17 @@ jobs:
             --reporter-htmlextra-export reports/report.html \
             --reporter-htmlextra-title "Petstore API regression"
 
+      - name: Check that Newman produced a report
+        id: report
+        if: always()
+        run: |
+          if [ -s results/newman-report.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Newman::Newman did not produce a report; publish-report will be skipped."
+          fi
+
       - name: Upload JSON report
         if: always()
         uses: actions/upload-artifact@v5
@@ -59,3 +189,39 @@ jobs:
           path: reports/report.html
           if-no-files-found: warn
           retention-days: 14
+
+  publish-report:
+    name: Publish report summary
+    needs: newman
+    # Only when Newman really ran and wrote a report (also when assertions failed).
+    if: ${{ !cancelled() && needs.newman.outputs.report == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Download JSON report
+        uses: actions/download-artifact@v5
+        with:
+          name: newman-report
+          path: results
+
+      - name: Write results to run summary
+        run: |
+          r=results/newman-report.json
+          failed=$(jq '.run.stats.assertions.failed' "$r")
+          {
+            if [ "$failed" -eq 0 ]; then echo "### ✅ Newman: all assertions passed"; else echo "### ❌ Newman: $failed assertion(s) failed"; fi
+            echo
+            echo "| | executed | failed |"
+            echo "|---|---|---|"
+            jq -r '.run.stats
+              | ["requests", .requests], ["test-scripts", .testScripts], ["assertions", .assertions]
+              | "| \(.[0]) | \(.[1].total) | \(.[1].failed) |"' "$r"
+            if [ "$failed" -gt 0 ]; then
+              echo
+              echo "#### Failures"
+              jq -r '.run.failures[] | "- **\(.source.name // "collection")**: \(.error.test // .error.name) — \(.error.message)"' "$r"
+            fi
+            echo
+            echo "Full HTML report: artifact **newman-html-report** of this run."
+          } >> "$GITHUB_STEP_SUMMARY"
