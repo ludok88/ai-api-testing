@@ -1,0 +1,23 @@
+# Run artifacts (keep folders via .gitkeep)
+results/*
+!results/.gitkeep
+reports/*
+!reports/.gitkeep
+
+# Node / Newman
+node_modules/
+npm-debug.log*
+*.log
+
+# Local environments and secrets
+.env
+.env.*
+*.postman_environment.json
+*.postman_globals.json
+
+# OS / editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

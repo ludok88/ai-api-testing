@@ -1,0 +1,437 @@
+{
+  "info": {
+    "_postman_id": "6f1c2a8e-3b7d-4c51-9a0e-2d4f8b9c1e70",
+    "name": "Petstore API Regression",
+    "description": "CRUD regression for the public Swagger Petstore (https://petstore.swagger.io/v2).\n\nFlow: Create pet -> Get -> Update -> Get -> Delete -> Verify deletion.\n\n- `baseUrl` is a collection variable.\n- `petId` is generated uniquely in the pre-request script of \"1. Create pet\"; no fixed test data.\n- Every request checks the status code, the response JSON schema (from the OpenAPI definitions `Pet` / `ApiResponse`) and data consistency with what was sent.\n- The collection deletes the pet it created and clears its run-time variables.\n\nNote: the OpenAPI document lists only error codes for POST/PUT/DELETE /pet (405, 400, 404). The success code 200 used here is the de-facto behaviour of the service and the conventional `default` for Swagger 2.0.\n\nThe public Petstore is served by several backends and is eventually consistent, so reads right after a write may briefly return stale data or 404. Requests that read state retry themselves (up to `maxRetries`, `retryDelayMs` apart) when run in the Collection Runner or Newman.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://petstore.swagger.io/v2", "type": "string" },
+    { "key": "maxRetries", "value": "5", "type": "string" },
+    { "key": "retryDelayMs", "value": "1500", "type": "string" },
+    { "key": "maxResponseTimeMs", "value": "10000", "type": "string" },
+    { "key": "petId", "value": "", "type": "string" },
+    { "key": "petPayload", "value": "", "type": "string" },
+    { "key": "expectedPet", "value": "", "type": "string" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// JSON schemas derived from the OpenAPI definitions (petstore.swagger.io/v2/swagger.json).",
+          "// 'id' is additionally required in responses: the service always returns the identifier.",
+          "// int64/int32 'format' keywords are omitted on purpose: Ajv in the Postman sandbox rejects unknown formats.",
+          "const idName = {",
+          "    type: 'object',",
+          "    properties: { id: { type: 'integer' }, name: { type: 'string' } }",
+          "};",
+          "const petSchema = {",
+          "    type: 'object',",
+          "    required: ['id', 'name', 'photoUrls'],",
+          "    properties: {",
+          "        id: { type: 'integer' },",
+          "        category: idName,",
+          "        name: { type: 'string' },",
+          "        photoUrls: { type: 'array', items: { type: 'string' } },",
+          "        tags: { type: 'array', items: idName },",
+          "        status: { type: 'string', enum: ['available', 'pending', 'sold'] }",
+          "    }",
+          "};",
+          "const apiResponseSchema = {",
+          "    type: 'object',",
+          "    required: ['code', 'type', 'message'],",
+          "    properties: {",
+          "        code: { type: 'integer' },",
+          "        type: { type: 'string' },",
+          "        message: { type: 'string' }",
+          "    }",
+          "};",
+          "pm.collectionVariables.set('petSchema', JSON.stringify(petSchema));",
+          "pm.collectionVariables.set('apiResponseSchema', JSON.stringify(apiResponseSchema));",
+          "",
+          "// Back-off before a retry of the same request (see request test scripts).",
+          "const attempt = Number(pm.collectionVariables.get('retry_' + pm.info.requestId) || 0);",
+          "if (attempt > 0) {",
+          "    setTimeout(() => {}, Number(pm.collectionVariables.get('retryDelayMs')));",
+          "}"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const maxMs = Number(pm.collectionVariables.get('maxResponseTimeMs'));",
+          "pm.test('Response time is below ' + maxMs + ' ms', () => {",
+          "    pm.expect(pm.response.responseTime).to.be.below(maxMs);",
+          "});"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Create pet",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Unique id: ms timestamp * 1000 + random 0..999 (stays within Number.MAX_SAFE_INTEGER and int64).",
+              "const petId = Date.now() * 1000 + Math.floor(Math.random() * 1000);",
+              "const rnd = () => Math.floor(Math.random() * 1e6) + 1;",
+              "const pet = {",
+              "    id: petId,",
+              "    category: { id: rnd(), name: 'category-' + pm.variables.replaceIn('{{$randomWord}}') },",
+              "    name: 'pet-' + pm.variables.replaceIn('{{$randomFirstName}}') + '-' + petId,",
+              "    photoUrls: ['https://example.com/pets/' + petId + '.png'],",
+              "    tags: [{ id: rnd(), name: 'tag-' + pm.variables.replaceIn('{{$randomWord}}') }],",
+              "    status: 'available'",
+              "};",
+              "pm.collectionVariables.set('petId', String(petId));",
+              "pm.collectionVariables.set('petPayload', JSON.stringify(pet));",
+              "pm.collectionVariables.set('expectedPet', JSON.stringify(pet));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const expected = JSON.parse(pm.collectionVariables.get('expectedPet'));",
+              "const petSchema = JSON.parse(pm.collectionVariables.get('petSchema'));",
+              "",
+              "pm.test('Status code is 200 (405 = Invalid input per OpenAPI)', () => {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "pm.test('Content-Type is application/json', () => {",
+              "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/json');",
+              "});",
+              "pm.test('Response matches Pet schema', () => {",
+              "    pm.response.to.have.jsonSchema(petSchema);",
+              "});",
+              "pm.test('Created pet equals the request payload', () => {",
+              "    pm.expect(pm.response.json()).to.eql(expected);",
+              "});",
+              "pm.test('Response id equals generated petId', () => {",
+              "    pm.expect(String(pm.response.json().id)).to.eql(pm.collectionVariables.get('petId'));",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{{petPayload}}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/pet",
+          "host": ["{{baseUrl}}"],
+          "path": ["pet"]
+        },
+        "description": "POST /pet - Add a new pet to the store."
+      },
+      "response": []
+    },
+    {
+      "name": "2. Get pet after create",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const expected = JSON.parse(pm.collectionVariables.get('expectedPet'));",
+              "const petSchema = JSON.parse(pm.collectionVariables.get('petSchema'));",
+              "",
+              "// Eventual consistency: retry while the pet is not yet visible or still stale.",
+              "const retryKey = 'retry_' + pm.info.requestId;",
+              "const attempt = Number(pm.collectionVariables.get(retryKey) || 0);",
+              "let body = null;",
+              "try { body = pm.response.json(); } catch (e) { /* asserted below */ }",
+              "const settled = pm.response.code === 200 && _.isEqual(body, expected);",
+              "if (!settled && attempt < Number(pm.collectionVariables.get('maxRetries'))) {",
+              "    pm.collectionVariables.set(retryKey, attempt + 1);",
+              "    console.log(pm.info.requestName + ': not consistent yet (HTTP ' + pm.response.code + '), retry ' + (attempt + 1));",
+              "    (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest(pm.info.requestName) : postman.setNextRequest(pm.info.requestName);",
+              "} else {",
+              "    pm.collectionVariables.unset(retryKey);",
+              "",
+              "    pm.test('Status code is 200 (400 = Invalid ID, 404 = Pet not found per OpenAPI)', () => {",
+              "        pm.response.to.have.status(200);",
+              "    });",
+              "    pm.test('Content-Type is application/json', () => {",
+              "        pm.expect(pm.response.headers.get('Content-Type')).to.include('application/json');",
+              "    });",
+              "    pm.test('Response matches Pet schema', () => {",
+              "        pm.response.to.have.jsonSchema(petSchema);",
+              "    });",
+              "    pm.test('Stored pet equals the created pet', () => {",
+              "        pm.expect(pm.response.json()).to.eql(expected);",
+              "    });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/pet/{{petId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["pet", "{{petId}}"]
+        },
+        "description": "GET /pet/{petId} - Find pet by ID (after create)."
+      },
+      "response": []
+    },
+    {
+      "name": "3. Update pet",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const prev = JSON.parse(pm.collectionVariables.get('expectedPet'));",
+              "const updated = Object.assign({}, prev, {",
+              "    name: prev.name + '-updated',",
+              "    status: 'sold',",
+              "    photoUrls: prev.photoUrls.concat(['https://example.com/pets/' + prev.id + '-2.png']),",
+              "    tags: prev.tags.concat([{ id: Math.floor(Math.random() * 1e6) + 1, name: 'tag-updated' }])",
+              "});",
+              "pm.collectionVariables.set('petPayload', JSON.stringify(updated));",
+              "pm.collectionVariables.set('expectedPet', JSON.stringify(updated));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const expected = JSON.parse(pm.collectionVariables.get('expectedPet'));",
+              "const petSchema = JSON.parse(pm.collectionVariables.get('petSchema'));",
+              "",
+              "pm.test('Status code is 200 (400 = Invalid ID, 404 = Pet not found, 405 = Validation exception per OpenAPI)', () => {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "pm.test('Content-Type is application/json', () => {",
+              "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/json');",
+              "});",
+              "pm.test('Response matches Pet schema', () => {",
+              "    pm.response.to.have.jsonSchema(petSchema);",
+              "});",
+              "pm.test('Updated pet equals the request payload', () => {",
+              "    pm.expect(pm.response.json()).to.eql(expected);",
+              "});",
+              "pm.test('Id is unchanged and status became sold', () => {",
+              "    const json = pm.response.json();",
+              "    pm.expect(String(json.id)).to.eql(pm.collectionVariables.get('petId'));",
+              "    pm.expect(json.status).to.eql('sold');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{{petPayload}}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/pet",
+          "host": ["{{baseUrl}}"],
+          "path": ["pet"]
+        },
+        "description": "PUT /pet - Update an existing pet."
+      },
+      "response": []
+    },
+    {
+      "name": "4. Get pet after update",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const expected = JSON.parse(pm.collectionVariables.get('expectedPet'));",
+              "const petSchema = JSON.parse(pm.collectionVariables.get('petSchema'));",
+              "",
+              "// Eventual consistency: retry while the update is not yet visible.",
+              "const retryKey = 'retry_' + pm.info.requestId;",
+              "const attempt = Number(pm.collectionVariables.get(retryKey) || 0);",
+              "let body = null;",
+              "try { body = pm.response.json(); } catch (e) { /* asserted below */ }",
+              "const settled = pm.response.code === 200 && _.isEqual(body, expected);",
+              "if (!settled && attempt < Number(pm.collectionVariables.get('maxRetries'))) {",
+              "    pm.collectionVariables.set(retryKey, attempt + 1);",
+              "    console.log(pm.info.requestName + ': not consistent yet (HTTP ' + pm.response.code + '), retry ' + (attempt + 1));",
+              "    (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest(pm.info.requestName) : postman.setNextRequest(pm.info.requestName);",
+              "} else {",
+              "    pm.collectionVariables.unset(retryKey);",
+              "",
+              "    pm.test('Status code is 200 (400 = Invalid ID, 404 = Pet not found per OpenAPI)', () => {",
+              "        pm.response.to.have.status(200);",
+              "    });",
+              "    pm.test('Content-Type is application/json', () => {",
+              "        pm.expect(pm.response.headers.get('Content-Type')).to.include('application/json');",
+              "    });",
+              "    pm.test('Response matches Pet schema', () => {",
+              "        pm.response.to.have.jsonSchema(petSchema);",
+              "    });",
+              "    pm.test('Stored pet reflects the update', () => {",
+              "        pm.expect(pm.response.json()).to.eql(expected);",
+              "    });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/pet/{{petId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["pet", "{{petId}}"]
+        },
+        "description": "GET /pet/{petId} - Find pet by ID (after update)."
+      },
+      "response": []
+    },
+    {
+      "name": "5. Delete pet",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const apiResponseSchema = JSON.parse(pm.collectionVariables.get('apiResponseSchema'));",
+              "",
+              "// Eventual consistency: a 404 here can mean the pet has not reached this backend yet.",
+              "const retryKey = 'retry_' + pm.info.requestId;",
+              "const attempt = Number(pm.collectionVariables.get(retryKey) || 0);",
+              "if (pm.response.code !== 200 && attempt < Number(pm.collectionVariables.get('maxRetries'))) {",
+              "    pm.collectionVariables.set(retryKey, attempt + 1);",
+              "    console.log(pm.info.requestName + ': HTTP ' + pm.response.code + ', retry ' + (attempt + 1));",
+              "    (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest(pm.info.requestName) : postman.setNextRequest(pm.info.requestName);",
+              "} else {",
+              "    pm.collectionVariables.unset(retryKey);",
+              "",
+              "    pm.test('Status code is 200 (400 = Invalid ID, 404 = Pet not found per OpenAPI)', () => {",
+              "        pm.response.to.have.status(200);",
+              "    });",
+              "    pm.test('Content-Type is application/json', () => {",
+              "        pm.expect(pm.response.headers.get('Content-Type')).to.include('application/json');",
+              "    });",
+              "    pm.test('Response matches ApiResponse schema', () => {",
+              "        pm.response.to.have.jsonSchema(apiResponseSchema);",
+              "    });",
+              "    pm.test('ApiResponse confirms deletion of this petId', () => {",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.code).to.eql(200);",
+              "        pm.expect(json.message).to.eql(pm.collectionVariables.get('petId'));",
+              "    });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "DELETE",
+        "header": [
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/pet/{{petId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["pet", "{{petId}}"]
+        },
+        "description": "DELETE /pet/{petId} - Deletes the pet created by this run (cleanup)."
+      },
+      "response": []
+    },
+    {
+      "name": "6. Verify deletion",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const apiResponseSchema = JSON.parse(pm.collectionVariables.get('apiResponseSchema'));",
+              "",
+              "// Eventual consistency: a stale backend may still return the pet for a moment.",
+              "const retryKey = 'retry_' + pm.info.requestId;",
+              "const attempt = Number(pm.collectionVariables.get(retryKey) || 0);",
+              "if (pm.response.code !== 404 && attempt < Number(pm.collectionVariables.get('maxRetries'))) {",
+              "    pm.collectionVariables.set(retryKey, attempt + 1);",
+              "    console.log(pm.info.requestName + ': HTTP ' + pm.response.code + ', retry ' + (attempt + 1));",
+              "    (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest(pm.info.requestName) : postman.setNextRequest(pm.info.requestName);",
+              "} else {",
+              "    pm.collectionVariables.unset(retryKey);",
+              "",
+              "    pm.test('Status code is 404 (Pet not found per OpenAPI)', () => {",
+              "        pm.response.to.have.status(404);",
+              "    });",
+              "    pm.test('Content-Type is application/json', () => {",
+              "        pm.expect(pm.response.headers.get('Content-Type')).to.include('application/json');",
+              "    });",
+              "    pm.test('Response matches ApiResponse schema', () => {",
+              "        pm.response.to.have.jsonSchema(apiResponseSchema);",
+              "    });",
+              "    pm.test('Error body says Pet not found', () => {",
+              "        const json = pm.response.json();",
+              "        pm.expect(json.type).to.eql('error');",
+              "        pm.expect(json.message).to.eql('Pet not found');",
+              "    });",
+              "",
+              "    // Cleanup of run-time state so the next run starts clean.",
+              "    ['petId', 'petPayload', 'expectedPet', 'petSchema', 'apiResponseSchema'].forEach((k) => pm.collectionVariables.unset(k));",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/pet/{{petId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["pet", "{{petId}}"]
+        },
+        "description": "GET /pet/{petId} - must return 404 after deletion."
+      },
+      "response": []
+    }
+  ]
+}
