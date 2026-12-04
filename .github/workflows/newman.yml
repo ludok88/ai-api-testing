@@ -52,7 +52,7 @@ jobs:
               for m in "${missing[@]}"; do echo "- $m is not set"; done
               echo
               echo "The gate cannot decide whether to run the regression, so the run fails instead of being skipped."
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
             for m in "${missing[@]}"; do echo "::error title=Jira gate::$m is not set"; done
             exit 1
           fi
@@ -124,7 +124,7 @@ jobs:
             else
               echo "⏭️ No matching tickets → the regression is skipped."
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "Matching tickets: $count"
 
   newman:
@@ -174,7 +174,7 @@ jobs:
 
       - name: Upload JSON report
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: newman-report
           path: results/newman-report.json
@@ -183,7 +183,7 @@ jobs:
 
       - name: Upload HTML report
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: newman-html-report
           path: reports/report.html
@@ -200,7 +200,7 @@ jobs:
 
     steps:
       - name: Download JSON report
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: newman-report
           path: results
@@ -224,4 +224,4 @@ jobs:
             fi
             echo
             echo "Full HTML report: artifact **newman-html-report** of this run."
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
