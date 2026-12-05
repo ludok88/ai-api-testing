@@ -82,7 +82,10 @@ jobs:
             echo "::error title=Jira gate::Authenticated account does not match JIRA_EMAIL."
             exit 1
           fi
-          echo "Authenticated to Jira as an active Atlassian account."
+          # accountId only: no name or email in public logs.
+          account_id=$(jq -r '.accountId' myself.json)
+          echo "Authenticated to Jira as an active Atlassian account, accountId $account_id."
+          echo "Jira login: active Atlassian account \`$account_id\`" >> "$GITHUB_STEP_SUMMARY"
           rm -f myself.json
 
       - name: Search Ready for QA tickets (/rest/api/3/search/jql)
