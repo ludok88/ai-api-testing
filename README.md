@@ -78,9 +78,61 @@ newman run collections/petstore-collection.json --env-var "baseUrl=https://petst
 
 Workflow [`.github/workflows/newman.yml`](.github/workflows/newman.yml) — **API regression (Newman)**:
 
-- запускається на push у `main`, якщо змінилися `collections/**` або сам workflow,
-  і вручну: **Actions → API regression (Newman) → Run workflow**;
 - Node 20, `newman@6`, `newman-reporter-htmlextra@1`, репортери `cli`, `json`, `htmlextra`.
+
+#### Коли запускається
+
+| Подія | Jira gate | Регресія |
+|-------|-----------|----------|
+| push у `main` (змінилися `collections/**` або workflow) | ні | завжди |
+| вручну, **Run workflow** без прапорця | ні | завжди |
+| вручну, **Run workflow** з прапорцем `jira_gate` | так | лише якщо gate знайшов тікети |
+| за розкладом: **щопонеділка о 07:00 UTC** | так | лише якщо gate знайшов тікети |
+
+Розклад GitHub виконує лише з гілки за замовчуванням (`main`); старт може запізнюватися на кілька хвилин.
+
+#### Jobs
+
+1. **`jira-gate`** (тільки schedule і ручний запуск з `jira_gate`):
+   - перевіряє, що задані `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`; якщо чогось бракує,
+     **запуск падає** з явною помилкою, а не пропускається мовчки;
+   - перевіряє справжній вхід через `GET /rest/api/3/myself`: потрібні HTTP 200 і активний
+     акаунт типу `atlassian` (Jira може відповісти анонімно — 200 і 0 тікетів, тому самого
+     статусу 200 недостатньо); якщо Jira показує email акаунта, він має збігатися з `JIRA_EMAIL`;
+   - шукає тікети через `POST /rest/api/3/search/jql` із JQL
+     `labels = "api-testing" AND status = "Ready for QA" ORDER BY key ASC`
+     (написання лейбла й статусу звірено з Jira; JQL можна перевизначити змінною `JIRA_GATE_JQL`);
+   - пише знайдені тікети з посиланнями в summary запуску. 0 тікетів → регресія пропускається.
+2. **`newman`** — прогін колекції, завантаження артефактів.
+3. **`publish-report`** — лише якщо Newman справді відпрацював і створив JSON-звіт
+   (зокрема коли assertions впали): пише в summary запуску таблицю
+   requests / test-scripts / assertions (executed і failed) і список падінь.
+
+#### Налаштування Jira gate
+
+| Назва | Тип | Значення |
+|-------|-----|----------|
+| `JIRA_BASE_URL` | repository variable | адреса сайту Jira, напр. `https://<site>.atlassian.net` |
+| `JIRA_EMAIL` | secret | email Atlassian-акаунта, від імені якого створено API-токен |
+| `JIRA_API_TOKEN` | secret | API-токен цього акаунта (https://id.atlassian.com/manage-profile/security/api-tokens, **Create API token**, без scopes) |
+| `JIRA_GATE_JQL` | repository variable, необов'язкова | власний JQL замість стандартного |
+
+```powershell
+gh variable set JIRA_BASE_URL --repo <owner>/ai-api-testing --body "https://<site>.atlassian.net"
+```
+
+```powershell
+gh secret set JIRA_EMAIL --repo <owner>/ai-api-testing
+```
+
+```powershell
+gh secret set JIRA_API_TOKEN --repo <owner>/ai-api-testing
+```
+
+`gh secret set` без `--body` запитує значення інтерактивно, тож воно не потрапляє в історію терміналу.
+
+> Репозиторій публічний: summary запусків (зокрема назви й посилання на тікети з Jira gate)
+> бачать усі. Самі секрети GitHub маскує в логах.
 
 ## Звіти
 
@@ -98,7 +150,8 @@ Workflow [`.github/workflows/newman.yml`](.github/workflows/newman.yml) — **AP
 3. Розпакувати й відкрити `report.html` у браузері.
 
 Швидкий підсумок (скільки assertions пройшло/впало) видно і без завантаження:
-job **Run Petstore collection** → крок **Run collection**, таблиця в кінці логу.
+на сторінці запуску, у **summary** від job **Publish report summary**, або в логу:
+job **Run Petstore collection** → крок **Run collection**, таблиця в кінці.
 
 Звіт навмисно не публікується на GitHub Pages: репозиторій приватний, а на безкоштовному
 плані Pages доступні лише для публічних репозиторіїв.
